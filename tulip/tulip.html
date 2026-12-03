@@ -1,0 +1,634 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Tulip Bouquet Point-Lines</title>
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #000;
+        color: #eee;
+        overflow: hidden;
+      }
+      canvas {
+        position: fixed;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+        display: block;
+      }
+      canvas[hidden] {
+        display: none;
+      }
+      p {
+        margin: 1rem;
+        font:
+          1rem system-ui,
+          sans-serif;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas
+      id="gl"
+      role="img"
+      aria-label="An animated bouquet of nine tulips made of points and lines. Move the pointer to tilt the view. Press Space to pause or resume."
+    >
+      An animated bouquet of nine tulips made of points and lines.
+    </canvas>
+    <p id="fallback" hidden>This animation requires WebGL.</p>
+    <script>
+      function start() {
+        const canvas = document.getElementById("gl");
+        const gl = canvas.getContext("webgl", {
+          antialias: true,
+          alpha: false,
+        });
+        if (!gl) {
+          canvas.hidden = true;
+          document.getElementById("fallback").hidden = false;
+          return;
+        }
+
+        const TAU = Math.PI * 2;
+        let randomState = 20261204;
+        function random() {
+          randomState = (randomState * 1664525 + 1013904223) >>> 0;
+          return randomState / 4294967296;
+        }
+        const range = (a, b) => a + (b - a) * random();
+        const clamp = (x) => Math.min(1, Math.max(0, x));
+        const smooth = (a, b, x) => {
+          const t = clamp((x - a) / (b - a));
+          return t * t * (3 - 2 * t);
+        };
+        const mix = (a, b, t) => a + (b - a) * t;
+        const mix3 = (a, b, t) => a.map((x, i) => mix(x, b[i], t));
+        const add = (a, b) => a.map((x, i) => x + b[i]);
+        const sub = (a, b) => a.map((x, i) => x - b[i]);
+        const scale = (a, s) => a.map((x) => x * s);
+        const norm = (v) => scale(v, 1 / (Math.hypot(...v) || 1));
+        const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+        const cross = (a, b) => [
+          a[1] * b[2] - a[2] * b[1],
+          a[2] * b[0] - a[0] * b[2],
+          a[0] * b[1] - a[1] * b[0],
+        ];
+        const light = norm([-0.42, 0.48, 0.78]);
+        const points = [];
+        const fibers = [];
+        const threads = [];
+        const samples = [];
+        const still = [0, 0, 0];
+
+        function frame(center, axis) {
+          const z = norm(axis);
+          const x = norm(
+            cross(Math.abs(z[1]) > 0.95 ? [1, 0, 0] : [0, 1, 0], z),
+          );
+          const y = cross(z, x);
+          return (p) =>
+            add(
+              center,
+              add(scale(x, p[0]), add(scale(y, p[1]), scale(z, p[2]))),
+            );
+        }
+
+        function vertex(buffer, point, color, motion, seed, tip) {
+          buffer.push(...point, ...color, ...motion, seed, tip);
+        }
+
+        function sample(point, color, index) {
+          vertex(points, point, color, still, random(), 0);
+          if (index % 22 === 0) samples.push(point);
+        }
+
+        function line(buffer, a, b, base, tip, motion = still) {
+          const seed = random();
+          vertex(buffer, a, base, motion, seed, 0);
+          vertex(buffer, b, tip, motion, seed, 1);
+        }
+
+        function shade(color, normal) {
+          const facing = normal[2] < 0 ? scale(normal, -1) : normal;
+          const brightness =
+            (0.46 + 0.65 * Math.max(0, dot(facing, light))) * range(0.79, 1.2);
+          return color.map((x) => clamp(x * brightness));
+        }
+
+        const plum = [[0.14, 0.035, 0.19], [0.64, 0.20, 0.84], [0.89, 0.57, 1]];
+        const red = [[0.25, 0.012, 0.052], [0.98, 0.12, 0.23], [1, 0.45, 0.53]];
+        const pink = [[0.33, 0.045, 0.19], [0.98, 0.33, 0.60], [1, 0.74, 0.84]];
+        const gold = [[0.34, 0.091, 0.022], [1, 0.70, 0.13], [1, 0.92, 0.54]];
+        const apricot = [[0.36, 0.084, 0.075], [1, 0.43, 0.20], [1, 0.83, 0.55]];
+        const lilac = [[0.19, 0.055, 0.30], [0.63, 0.36, 0.94], [0.90, 0.75, 1]];
+        const cream = [[0.34, 0.115, 0.16], [1, 0.75, 0.65], [1, 0.86, 0.93]];
+        const leafDark = [0.037, 0.18, 0.125];
+        const leafLight = [0.29, 0.57, 0.29];
+        const stalkColor = mix3(leafDark, leafLight, 0.57);
+
+        // Each tulip has two alternating whorls of three overlapping tepals.
+        function addTulip({
+          center,
+          axis,
+          height,
+          width,
+          opening,
+          colors,
+          phase,
+        }) {
+          const place = frame(center, axis);
+          const [shadow, pigment, highlight] = colors;
+
+          for (let petal = 0; petal < 6; petal++) {
+            const inner = petal % 2 === 1;
+            const angle = phase + (petal * TAU) / 6 + range(-0.04, 0.04);
+            const length = height * range(0.96, 1.05) * (inner ? 0.97 : 1);
+            const breadth = width * range(0.95, 1.07) * (inner ? 0.88 : 1);
+            const sweep = range(-0.15, 0.15);
+            const lightness = range(0.84, 1);
+
+            function surface(u, v) {
+              const shoulder = Math.abs(v) ** 2.45;
+              const lip = u ** 6;
+              const cup = Math.sin(2.28 * u ** 0.92);
+              const radius =
+                breadth * (0.09 + 0.91 * cup + opening * lip - 0.07 * shoulder * u);
+              const span = 0.14 + 0.56 * Math.sin(2.2 * u) ** 0.68;
+              const theta = angle + v * span + sweep * u;
+              const ripple = 0.018 * Math.cos(v * 9 + angle * 2) * lip;
+              const z = length * (u - 0.30 * shoulder * u ** 2.7 + ripple);
+              return place([radius * Math.cos(theta), radius * Math.sin(theta), z]);
+            }
+
+            for (let i = 0; i < 3850; i++) {
+              const u = random() ** 0.80;
+              const v = range(-1, 1);
+              const p = surface(u, v);
+              const normal = norm(
+                cross(
+                  sub(surface(u + 0.003, v), p),
+                  sub(surface(u, v + 0.003), p),
+                ),
+              );
+              const vein = Math.sin(
+                v * (18 + 7 * u) + 0.8 * Math.sin(u * 9 + angle),
+              );
+              const body = smooth(0.04, 0.77, u) * lightness + vein * 0.045;
+              const rim =
+                0.72 * smooth(0.78, 1, u) +
+                0.11 * smooth(0.78, 1, Math.abs(v)) * u;
+              const color = mix3(mix3(shadow, pigment, clamp(body)), highlight, rim);
+              sample(p, shade(color, normal), i);
+            }
+
+            for (let i = 0; i < 145; i++) {
+              const u = range(0.987, 1);
+              const v = range(-0.98, 0.98);
+              const p = surface(u, v);
+              const tangent = norm(
+                sub(surface(u + 0.01, v + range(-0.025, 0.025)), p),
+              );
+              line(fibers, p, p, pigment, highlight, scale(tangent, range(0.012, 0.032)));
+            }
+          }
+
+          if (opening > 0.25) {
+            for (let stamen = 0; stamen < 6; stamen++) {
+              const theta = phase + (stamen * TAU) / 6;
+              const length = height * range(0.39, 0.48);
+              const ochre = [0.45, 0.24, 0.09];
+              const pollen = [0.91, 0.70, 0.32];
+              for (let i = 0; i < 240; i++) {
+                const t = random();
+                const r = width * (0.16 + 0.15 * t ** 2);
+                const jitter = mix(0.005, 0.017, smooth(0.72, 1, t));
+                const p = place([
+                  r * Math.cos(theta) + range(-jitter, jitter),
+                  r * Math.sin(theta) + range(-jitter, jitter),
+                  t * length,
+                ]);
+                sample(p, mix3(ochre, pollen, smooth(0.56, 1, t)), i);
+              }
+            }
+          }
+        }
+
+        function addStem(from, control, to, thickness, count) {
+          const along = sub(control, from);
+          const onward = sub(to, control);
+          const at = (t) => mix3(mix3(from, control, t), mix3(control, to, t), t);
+          for (let i = 0; i < count; i++) {
+            const t = random();
+            const angle = range(0, TAU);
+            const axis = norm(mix3(along, onward, t));
+            const across = norm(cross(axis, [0, 0, 1]));
+            const normal = add(
+              scale(across, Math.cos(angle)),
+              scale(cross(across, axis), Math.sin(angle)),
+            );
+            const p = add(at(t), scale(normal, thickness * mix(1, 0.70, t)));
+            sample(p, shade(stalkColor, normal), i);
+          }
+          return at;
+        }
+
+        function addLeaf(from, control, to, breadth, twist) {
+          function surface(u, v) {
+            const center = mix3(mix3(from, control, u), mix3(control, to, u), u);
+            const direction = norm(mix3(sub(control, from), sub(to, control), u));
+            const crosswise = norm(cross(direction, [0, 0, 1]));
+            const normal = cross(crosswise, direction);
+            const sweep = twist * smooth(0.09, 1, u);
+            const across = add(scale(crosswise, Math.cos(sweep)), scale(normal, Math.sin(sweep)));
+            const bow = cross(across, direction);
+            const width = breadth * Math.sin(Math.PI * clamp(u) ** 0.75) ** 0.86;
+            const fold = (0.38 * (1 - Math.abs(v)) - 0.10 * v ** 2 * Math.sin(u * 16)) * width;
+            return add(add(center, scale(across, v * width)), scale(bow, fold));
+          }
+
+          for (let i = 0; i < 5700; i++) {
+            const u = random();
+            const v = range(-1, 1);
+            const p = surface(u, v);
+            const normal = norm(
+              cross(
+                sub(surface(u + 0.003, v), p),
+                sub(surface(u, v + 0.003), p),
+              ),
+            );
+            const rib = 0.32 * (1 - smooth(0, 0.095, Math.abs(v)));
+            const striation = 0.07 * Math.sin(v * 23 + 2 * Math.sin(u * 4));
+            const green = 0.30 + 0.37 * u + rib + striation;
+            sample(p, shade(mix3(leafDark, leafLight, clamp(green)), normal), i);
+          }
+
+          for (let i = 0; i < 120; i++) {
+            const u = range(0.10, 0.96);
+            const v = random() < 0.5 ? -1 : 1;
+            const p = surface(u, v);
+            const outward = norm(sub(p, surface(u, v * 0.94)));
+            line(fibers, p, p, leafDark, leafLight, scale(outward, range(0.009, 0.026)));
+          }
+        }
+
+        function addTie() {
+          const linen = [0.51, 0.32, 0.19];
+          const goldThread = [0.83, 0.63, 0.39];
+          for (let i = 0; i < 2600; i++) {
+            const angle = range(0, TAU);
+            const band = range(-0.058, 0.058);
+            const ridges = 0.5 + 0.5 * Math.cos(band * 330);
+            const center = [0.035, -1.49, 0.02];
+            const normal = [Math.cos(angle), 0, Math.sin(angle)];
+            const point = add(center, [normal[0] * 0.173, band + normal[0] * 0.016, normal[2] * 0.115]);
+            sample(point, shade(mix3(linen, goldThread, ridges * 0.53), normal), i);
+          }
+          for (const side of [-1, 1]) {
+            for (let i = 0; i < 650; i++) {
+              const t = random();
+              const width = range(-0.020, 0.020);
+              const p = [
+                0.07 + side * (0.05 * t + 0.14 * t ** 2) + width,
+                -1.49 - t * (0.25 + side * 0.084),
+                0.135 + 0.021 * Math.sin(t * 6 + side),
+              ];
+              sample(p, mix3(linen, goldThread, range(0.16, 0.72)), i);
+            }
+          }
+        }
+
+        function connectSamples() {
+          const bins = new Map();
+          const row = (p) => Math.floor(p[1] / 0.018);
+          for (const p of samples) {
+            const key = row(p);
+            if (!bins.has(key)) bins.set(key, []);
+            bins.get(key).push(p);
+          }
+          for (
+            let made = 0, attempts = 0;
+            made < 4200 && attempts < 32000;
+            attempts++
+          ) {
+            const a = samples[Math.floor(random() * samples.length)];
+            const candidates = bins.get(row(a));
+            const b = candidates[Math.floor(random() * candidates.length)];
+            const dx = Math.abs(a[0] - b[0]);
+            if (dx < 0.17 || dx > 1.0) continue;
+            const depth = Math.min(a[2], b[2]) - range(0.18, 0.43);
+            const gray = range(0.25, 0.71);
+            const color = [gray * 0.88, gray * 0.94, gray];
+            line(
+              threads,
+              [a[0], a[1], depth],
+              [b[0], a[1], depth],
+              color,
+              color,
+            );
+            made++;
+          }
+        }
+
+        const bouquet = [
+          {
+            center: [-0.54, 1.39, -0.41],
+            axis: [-0.2, 0.96, 0.22],
+            height: 0.76,
+            width: 0.34,
+            opening: 0.12,
+            colors: plum,
+            phase: 0.27,
+          },
+          {
+            center: [0.37, 1.31, -0.38],
+            axis: [0.16, 0.96, 0.27],
+            height: 0.76,
+            width: 0.34,
+            opening: 0.14,
+            colors: gold,
+            phase: 1.02,
+          },
+          {
+            center: [-1.23, 0.88, -0.35],
+            axis: [-0.39, 0.88, 0.31],
+            height: 0.72,
+            width: 0.33,
+            opening: 0.17,
+            colors: pink,
+            phase: 1.23,
+          },
+          {
+            center: [1.17, 0.86, -0.32],
+            axis: [0.4, 0.88, 0.28],
+            height: 0.73,
+            width: 0.35,
+            opening: 0.15,
+            colors: apricot,
+            phase: 2.01,
+          },
+          {
+            center: [-0.62, 0.54, 0.08],
+            axis: [-0.14, 0.82, 0.55],
+            height: 0.8,
+            width: 0.37,
+            opening: 0.26,
+            colors: red,
+            phase: 1.65,
+          },
+          {
+            center: [0.06, 0.45, 0.39],
+            axis: [-0.06, 0.74, 0.67],
+            height: 0.87,
+            width: 0.4,
+            opening: 0.4,
+            colors: pink,
+            phase: 0.02,
+          },
+          {
+            center: [0.73, 0.59, 0.15],
+            axis: [0.27, 0.82, 0.54],
+            height: 0.76,
+            width: 0.35,
+            opening: 0.25,
+            colors: lilac,
+            phase: 1.13,
+          },
+          {
+            center: [-1.24, 0.1, 0.15],
+            axis: [-0.55, 0.76, 0.35],
+            height: 0.67,
+            width: 0.31,
+            opening: 0.18,
+            colors: cream,
+            phase: 0.44,
+          },
+          {
+            center: [1.39, 0.09, 0.19],
+            axis: [0.59, 0.72, 0.38],
+            height: 0.65,
+            width: 0.3,
+            opening: 0.19,
+            colors: red,
+            phase: 1.73,
+          },
+        ];
+
+        const stems = bouquet.map(({ center }, index) => {
+          const angle = index * 2.39996;
+          const tie = [0.035 + Math.cos(angle) * 0.10, -1.50, 0.02 + Math.sin(angle) * 0.066];
+          const end = [tie[0] * 1.53, -2.07 - (index % 4) * 0.065, tie[2] + range(-0.064, 0.064)];
+          const control = [
+            tie[0] + 0.21 * center[0],
+            -0.33 + 0.18 * center[1],
+            0.09 + 0.46 * center[2],
+          ];
+          addStem(end, mix3(end, tie, 0.53), tie, 0.028, 1100);
+          return addStem(tie, control, center, 0.027, 3100);
+        });
+
+        const leaves = [
+          [2, 0.48, [-1.35, -0.37, -0.30], [-1.97, 0.53, -0.16], 0.22, -0.65],
+          [0, 0.27, [-0.52, 0.10, -0.21], [-1.04, 1.32, -0.23], 0.18, 0.85],
+          [7, 0.33, [-1.19, -1.44, 0.15], [-2.02, -0.62, 0.24], 0.21, 0.82],
+          [4, 0.28, [-0.72, -0.81, 0.50], [-1.65, -0.37, 0.54], 0.23, -0.64],
+          [5, 0.19, [-0.33, -0.85, 0.57], [-0.72, 0.54, 0.46], 0.20, 1.02],
+          [5, 0.45, [0.29, -0.44, 0.61], [0.52, 0.62, 0.34], 0.18, -1.13],
+          [6, 0.30, [0.64, -0.64, 0.46], [1.43, 0.41, 0.37], 0.22, 0.68],
+          [3, 0.41, [1.52, -0.30, -0.22], [1.97, 0.80, -0.14], 0.22, 0.89],
+          [8, 0.31, [1.36, -1.23, 0.39], [2.04, -0.60, 0.56], 0.23, -0.57],
+        ];
+        for (const [stemIndex, t, control, tip, breadth, twist] of leaves) {
+          addLeaf(stems[stemIndex](t), control, tip, breadth, twist);
+        }
+        bouquet.forEach(addTulip);
+        addTie();
+        connectSamples();
+
+        const vertexSource = `
+          attribute vec3 aPosition, aColor, aMotion;
+          attribute vec2 aSeedTip;
+          uniform mat3 uRotation;
+          uniform float uTime, uZoom, uAspect, uPointSize, uOpacity;
+          varying vec4 vColor;
+
+          vec3 flow(vec3 p, float t) {
+            return vec3(
+              sin(p.y * 1.9 + t * 0.55) + 0.6 * sin(p.z * 3.1 + p.x * 1.3 + t * 0.37),
+              sin(p.x * 2.2 + t * 0.47 + 1.7) + 0.6 * sin(p.z * 2.7 - t * 0.41 + p.y * 0.9),
+              sin(p.x * 2.9 + p.y * 1.1 + t * 0.43) + 0.6 * sin(p.y * 2.5 - t * 0.52)
+            );
+          }
+
+          void main() {
+            float seed = aSeedTip.x;
+            float tip = aSeedTip.y;
+            vec3 p = aPosition + 0.037 * flow(aPosition, uTime);
+            p += 0.010 * flow(p * 3.7 + 4.0, uTime * 1.9);
+            p += 0.002 * vec3(sin(uTime * 2.3 + seed * 90.0), cos(uTime * 2.9 + seed * 70.0), sin(uTime * 1.7 + seed * 50.0));
+            p += tip * aMotion * (0.85 + 0.55 * sin(uTime * 1.4 + seed * 40.0));
+            vec3 q = uRotation * p;
+            float w = 6.0 - q.z;
+            gl_Position = vec4(q.x * uZoom / uAspect, (q.y + 0.10) * uZoom, -q.z * 0.15 * w, w);
+            gl_PointSize = uPointSize * 6.0 / w;
+            vColor = vec4(aColor, uOpacity * (1.0 - 0.42 * tip));
+          }
+        `;
+        const fragmentSource = `
+          precision mediump float;
+          varying vec4 vColor;
+          void main() { gl_FragColor = vColor; }
+        `;
+
+        function compile(type, source) {
+          const shader = gl.createShader(type);
+          gl.shaderSource(shader, source);
+          gl.compileShader(shader);
+          if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
+            throw new Error(gl.getShaderInfoLog(shader));
+          }
+          return shader;
+        }
+
+        const program = gl.createProgram();
+        gl.attachShader(program, compile(gl.VERTEX_SHADER, vertexSource));
+        gl.attachShader(program, compile(gl.FRAGMENT_SHADER, fragmentSource));
+        gl.linkProgram(program);
+        if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
+          throw new Error(gl.getProgramInfoLog(program));
+        }
+        gl.useProgram(program);
+
+        const attributes = ["aPosition", "aColor", "aMotion", "aSeedTip"].map(
+          (name) => gl.getAttribLocation(program, name),
+        );
+        const uniforms = Object.fromEntries(
+          [
+            "uRotation",
+            "uTime",
+            "uZoom",
+            "uAspect",
+            "uPointSize",
+            "uOpacity",
+          ].map((name) => [name, gl.getUniformLocation(program, name)]),
+        );
+
+        function upload(data) {
+          const buffer = gl.createBuffer();
+          gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+          gl.bufferData(
+            gl.ARRAY_BUFFER,
+            new Float32Array(data),
+            gl.STATIC_DRAW,
+          );
+          return { buffer, count: data.length / 11 };
+        }
+
+        function draw(layer, mode, opacity) {
+          gl.uniform1f(uniforms.uOpacity, opacity);
+          gl.bindBuffer(gl.ARRAY_BUFFER, layer.buffer);
+          for (const [i, location] of attributes.entries()) {
+            gl.enableVertexAttribArray(location);
+            gl.vertexAttribPointer(
+              location,
+              i === 3 ? 2 : 3,
+              gl.FLOAT,
+              false,
+              44,
+              i * 12,
+            );
+          }
+          gl.drawArrays(mode, 0, layer.count);
+        }
+
+        const pointLayer = upload(points);
+        const fiberLayer = upload(fibers);
+        const threadLayer = upload(threads);
+        gl.clearColor(0, 0, 0, 1);
+        gl.enable(gl.DEPTH_TEST);
+        gl.depthFunc(gl.LEQUAL);
+        gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+
+        function resize() {
+          const ratio = Math.min(window.devicePixelRatio || 1, 2);
+          canvas.width = Math.max(1, Math.round(innerWidth * ratio));
+          canvas.height = Math.max(1, Math.round(innerHeight * ratio));
+          gl.viewport(0, 0, canvas.width, canvas.height);
+        }
+        addEventListener("resize", resize);
+        resize();
+
+        const pointer = { x: 0, y: 0, targetX: 0, targetY: 0 };
+        addEventListener("pointermove", (event) => {
+          pointer.targetX = (event.clientX / innerWidth) * 2 - 1;
+          pointer.targetY = (event.clientY / innerHeight) * 2 - 1;
+        });
+
+        let paused = matchMedia("(prefers-reduced-motion: reduce)").matches;
+        let time = 0;
+        let previous = performance.now();
+        addEventListener("keydown", (event) => {
+          if (event.code === "Space") {
+            event.preventDefault();
+            if (!event.repeat) paused = !paused;
+          }
+        });
+
+        function animate(now) {
+          if (!paused) {
+            time += Math.min(0.05, (now - previous) / 1000);
+            pointer.x = mix(pointer.x, pointer.targetX, 0.05);
+            pointer.y = mix(pointer.y, pointer.targetY, 0.05);
+          }
+          previous = now;
+
+          const yaw = Math.sin(time * 0.23) * 0.1 + pointer.x * 0.28;
+          const pitch = Math.sin(time * 0.17 + 1) * 0.04 + pointer.y * 0.16;
+          const cy = Math.cos(yaw);
+          const sy = Math.sin(yaw);
+          const cx = Math.cos(pitch);
+          const sx = Math.sin(pitch);
+          const aspect = canvas.width / canvas.height;
+
+          gl.depthMask(true);
+          gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+          gl.uniformMatrix3fv(uniforms.uRotation, false, [
+            cy,
+            sx * sy,
+            -cx * sy,
+            0,
+            cx,
+            sx,
+            sy,
+            -sx * cy,
+            cx * cy,
+          ]);
+          gl.uniform1f(uniforms.uTime, time);
+          gl.uniform1f(uniforms.uAspect, aspect);
+          gl.uniform1f(uniforms.uZoom, Math.min(2.29, 2.52 * aspect));
+          gl.uniform1f(
+            uniforms.uPointSize,
+            Math.max(
+              1.2,
+              Math.min(canvas.height, canvas.width * 1.45) * 0.0025,
+            ),
+          );
+          gl.disable(gl.BLEND);
+          draw(pointLayer, gl.POINTS, 1);
+
+          gl.depthMask(false);
+          gl.enable(gl.BLEND);
+          draw(threadLayer, gl.LINES, 0.16);
+          draw(fiberLayer, gl.LINES, 0.62);
+          requestAnimationFrame(animate);
+        }
+        requestAnimationFrame(animate);
+      }
+
+      start();
+    </script>
+  </body>
+</html>
